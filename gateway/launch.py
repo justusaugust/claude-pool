@@ -635,7 +635,7 @@ def main():
     if sys.argv[1:] == ['--version']:
         raise SystemExit(subprocess.call([NATIVE_CLAUDE, *sys.argv[1:]]))
     if sys.argv[1:] == ['help']:
-        print('claude-pool [account-alias] [Claude arguments]\nCommands: update, usage [--once], history, forecast-check, doctor, account add <email>, account list, account remove <name> [--wait], account rename <old> <new> [--wait], account reserve <name> --at <pct>|--off, login <name>, device add|check|remove|list|sync|switch|conductor (details: claude-pool help device, claude-pool help account), phone, respawn <id>, conductor snapshot|events|tell|urgent|usage|inbox|journal\nUpdates: claude update = Claude Code; claude-pool update or claude pool update = Claude Pool\nService: --start, --stop\nSetup: ' + str(ROOT / 'docs/SETUP.md'))
+        print('claude-pool [account-alias] [Claude arguments]\nCommands: update, usage [--once], status (= usage --once), history, forecast-check, doctor, account add <email>, account list, account remove <name> [--wait], account rename <old> <new> [--wait], account reserve <name> --at <pct>|--off, login <name>, device add|check|remove|list|sync|switch|conductor (details: claude-pool help device, claude-pool help account), phone, respawn <id>, conductor snapshot|events|tell|urgent|usage|inbox|journal\nUpdates: claude update = Claude Code; claude-pool update or claude pool update = Claude Pool\nService: --start, --stop\nSetup: ' + str(ROOT / 'docs/SETUP.md'))
         return
     if len(sys.argv) > 1 and sys.argv[1] == 'phone':
         from control_main import cli
@@ -716,6 +716,8 @@ def main():
     if args.start:
         print("Local pool started.")
         return
+    if not account and claude_args == ["status"]:  # not a Claude command: as a prompt it started a paid session
+        claude_args = ["usage", "--once"]
     if not account and claude_args and claude_args[0] in {"usage", "history", "forecast-check", "doctor"}:
         if claude_args not in (["usage"], ["usage", "--once"], ["history"], ["forecast-check"], ["doctor"]):
             raise SystemExit("Usage: claude usage [--once] | claude history | claude forecast-check | claude pool doctor")

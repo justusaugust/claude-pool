@@ -307,6 +307,17 @@ class CommandTests(unittest.TestCase):
                  patch.object(launch.sys,'argv',['claude',*command]), patch.object(launch.subprocess,'call') as native:
                 with redirect_stdout(io.StringIO()) as out:launch.main()
                 self.assertIn('Claude pool',out.getvalue());native.assert_not_called()
+    def test_status_shows_usage_once_instead_of_starting_a_session(self):
+        # 2.12.2026: `claude-pool status` started a paid Claude session with the prompt "status" and seemed to hang.
+        data={'ready':0,'accounts':[],'updatedAt':0,'forecast':{'seconds':None,'eligibleAccounts':0,'estimatedAccounts':0,'partial':False,'nextReset':None},'history':[]}
+        with tempfile.TemporaryDirectory() as folder, patch.object(launch,'RUNTIME',Path(folder)), \
+             patch.object(launch,'token',return_value='fixture'), patch.object(launch,'request',return_value=json.dumps(data).encode()), \
+             patch.object(launch.sys,'argv',['claude','status']), patch.object(launch.subprocess,'call') as native, \
+             patch.object(launch.os,'execve',side_effect=AssertionError('status started a Claude session')), \
+             patch.object(launch.sys.stdout,'isatty',return_value=True), \
+             patch.object(launch.time,'sleep',side_effect=AssertionError('status shows one reading, it does not refresh')):
+            with redirect_stdout(io.StringIO()) as out:launch.main()
+            self.assertIn('Claude pool',out.getvalue());native.assert_not_called()
     def test_usage_color_respects_terminal_no_color_and_redirects(self):
         for tty, env, expected in [(True, {'TERM':'xterm-256color'}, True), (True, {'TERM':'xterm-256color','NO_COLOR':''}, False), (True, {'TERM':'dumb'}, False), (False, {'TERM':'xterm-256color'}, False)]:
             with tempfile.TemporaryDirectory() as folder, patch.object(launch,'RUNTIME',Path(folder)), \
