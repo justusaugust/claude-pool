@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit, parse_qs
 from forecast import estimate, renewal_scenario, workload_estimates
-from routing import choose, profile, session_rows, unavailable, REASONS
+from routing import choose, eligible, profile, session_rows, unavailable, REASONS
 from validation import archive, HistoryIndex
 from diagnostics import Journal
 from brake import CLASSES as BACKGROUND, ledger_line, stage as brake_stage, Hold, CHAIN_GAP, MAX_WAIT, braking, exempt, interactive, standstill, wait_line
@@ -36,15 +36,34 @@ QUEUE_READ = 4 * 1024 * 1024   # bytes of a waiting session's transcript read pe
 # free) and Bash stopped in the agents. The account is paused in Shunt for BLOCK_SECONDS, then gets its next try.
 BLOCKED_CODES = {'oauth_not_allowed_for_organization'}
 BLOCK_SECONDS = 6 * 3600
+# A 400 with this code refuses one kind of request on one account: auto mode's own classifier request (class auxiliary).
+# 4.-7.12.2026: Anthropic answered it on two of five accounts only (all twelve 400s in the journal; three read in full),
+# never on the account that served most requests. Claude Code then stops checking for the whole process: Bash and subagents
+# were refused until the session was resumed. The account keeps all its other work; requests of that kind leave it for
+# CHECK_SECONDS.
+CHECK_CODE = 'auto_mode_gateway_check_retired'
+CHECK_SECONDS = 6 * 3600
 
 
-def blocked_code(head):
-    """The code of a 403 that refuses the whole account, read from the start of its body; None for any other 403."""
+def error_code(head):
+    """The error code of an Anthropic error answer, read from the start of its body; None without one."""
     try: error = json.loads(head).get('error')
     except (ValueError, AttributeError, UnicodeDecodeError): return None
     details = error.get('details') if isinstance(error, dict) else None
     code = details.get('error_code') if isinstance(details, dict) else None
+    return code if isinstance(code, str) else None
+
+
+def blocked_code(head):
+    """The code of a 403 that refuses the whole account, read from the start of its body; None for any other 403."""
+    code = error_code(head)
     return code if code in BLOCKED_CODES else None
+
+
+def check_kind(headers, request):
+    """What tells one kind of side request from another: its auxiliary type (when Claude Code names it) and its model."""
+    model = request.get('model')
+    return headers.get('x-claude-code-auxiliary-type', '')[:80], model[:120] if isinstance(model, str) else ''
 
 
 def refused_cache(head):
@@ -90,6 +109,9 @@ class PoolBridge(ThreadingHTTPServer):
         # for the next try, until an answer from it ends the block (note_outcome) or the same 403 blocks it again.
         self.blocked = {}
         self.block_lock = threading.RLock()  # every block and release, its Shunt call included, runs under it
+        # Accounts that refuse auto mode's own check (CHECK_CODE): name -> until (epoch s), and the kinds of request refused
+        # so far (check_kind). In memory only: after a restart the first check finds them again.
+        self.check_refusers, self.check_kinds = {}, set()
         self.traffic = []
         self.outcomes = []  # recent upstream answers: status and answering account (x-shunt-account), in memory only
         self.recovery = {"restarts": 0, "state": "ready"}
@@ -408,6 +430,28 @@ class PoolBridge(ThreadingHTTPServer):
             if agent not in self.agents.rows: return None
         accounts = self.recent_accounts()
         with self.lock: return self.agents.preferred(agent, accounts)
+
+    def check_refused(self, account, kind):
+        """An account refused auto mode's own check: requests of this kind leave it for CHECK_SECONDS."""
+        now = time.time()
+        with self.lock:
+            fresh = self.check_refusers.get(account, 0) <= now
+            self.check_refusers[account] = now + CHECK_SECONDS
+            if len(self.check_kinds) >= 64: self.check_kinds.clear()
+            self.check_kinds.add(kind)
+        if fresh: self.journal.record('check_refused', account=account)
+
+    def check_account(self, kind, steer, tried=(), first=None):
+        """The account a request of a refused kind goes to, or None to leave it as it is: none refuses this kind now, its
+        steer already names an account that answers it, or no ready account is left. `first` (the session's own login)
+        comes before the others; `tried` already refused this very request."""
+        now = time.time()
+        with self.lock:
+            refusers = {name for name, until in self.check_refusers.items() if until > now} | set(tried)
+            if kind not in self.check_kinds or not refusers or steer and steer not in refusers: return None
+        accounts = self.recent_accounts()
+        ready = [a['name'] for a in accounts if a.get('name') not in refusers and eligible(a)]
+        return first if first in ready else ready[0] if ready else None
 
     def validation(self):
         self.accounts()
@@ -1037,6 +1081,11 @@ class Handler(BaseHTTPRequestHandler):
             preferred = self.server.agent_account(owner) if owner else None
             if preferred: headers['x-shunt-session-account'] = preferred
             if cls in BACKGROUND: agent = owner    # only the agent's own answers decide its account
+        kind = check_kind(headers, request) if messages and cls in FOLLOWS else None
+        if kind:
+            # Auto mode's own check goes past the accounts that refused it, to the session's own login first.
+            target = self.server.check_account(kind, headers.get('x-shunt-session-account'), first=self.native_identity)
+            if target: headers['x-shunt-session-account'] = target
         context = None
         if tracked:
             try: context = self.server.reserve(session_id, request or {})
@@ -1084,6 +1133,22 @@ class Handler(BaseHTTPRequestHandler):
                 tried.add(account)
                 response.read(); response.close(); conn.close()
                 if headers.get('x-shunt-session-account') == account: del headers['x-shunt-session-account']
+                conn.connect(); lease['upstream'] = conn.sock
+                conn.request(self.command, self.path, body, headers)
+                response = conn.getresponse()
+                lease['progress'] = time.monotonic()
+                account = response.getheader('x-shunt-account')
+                self.server.note_outcome(response.status, account)
+            tried = set()
+            while kind and response.status == 400 and account and account not in tried and error_code(response.peek(4096)) == CHECK_CODE:
+                # This account refuses auto mode's own check, before any output: the same bytes go to the next ready account,
+                # each once. With none left Claude Code gets Anthropic's answer as it came.
+                tried.add(account)
+                self.server.check_refused(account, kind)
+                target = self.server.check_account(kind, account, tried, self.native_identity)
+                if not target: break
+                response.read(); response.close(); conn.close()
+                headers['x-shunt-session-account'] = target
                 conn.connect(); lease['upstream'] = conn.sock
                 conn.request(self.command, self.path, body, headers)
                 response = conn.getresponse()
