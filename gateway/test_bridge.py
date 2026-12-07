@@ -168,6 +168,58 @@ class BridgeTests(unittest.TestCase):
         self.statuses, self.bodies = [403], [other]
         self.assertEqual(self.side_request(), (403, other))
         self.assertEqual((self.paused, self.bridge.blocked, len(self.preferred)), ({'gmail': False, 'team': False}, {}, 1))
+    RETIRED = json.dumps({'type': 'error', 'error': {'type': 'invalid_request_error', 'details': {'error_code': 'auto_mode_gateway_check_retired'},
+                          'message': "Auto mode can't check actions through this gateway."}, 'request_id': 'req_fixture'}).encode()
+    CHECK = {'x-claude-code-request-class': 'auxiliary', 'x-claude-code-auxiliary-type': 'fixture_check'}
+    def check_request(self, headers=None):
+        return self.call('/v1/messages', {'model': 'claude-sonnet-5', 'messages': [{'role': 'user', 'content': 'x'}]}, extra_headers=headers or self.CHECK)
+    def test_an_account_that_refuses_auto_modes_check_hands_it_to_another_and_keeps_its_other_work(self):
+        # 4.-7.12.2026: Anthropic answered auto mode's own classifier requests with this 400 on two of five accounts only.
+        # Claude Code then stops checking for the whole process: Bash and subagents were refused until the session was resumed.
+        self.default_account = 'team'
+        self.statuses, self.bodies = [400, 200], [self.RETIRED, b'{}']
+        self.assertEqual(self.check_request(), (200, b'{}'))
+        self.assertEqual(self.preferred, ['team', 'gmail'])
+        self.assertEqual(self.inputs[0], self.inputs[1], 'the same bytes go to the other account')
+        self.assertFalse(self.paused['team'], 'the account keeps its other work')
+        self.assertEqual([r.get('account') for r in self.bridge.journal.snapshot() if r['code'] == 'check_refused'], ['team'])
+        self.bodies = [b'{}']
+        self.assertEqual(self.check_request(), (200, b'{}'))
+        self.assertEqual(self.preferred[2:], ['gmail'], 'the next check of this kind goes to an account that answers it, at once')
+        self.bodies = [b'{}']
+        self.side_request()
+        self.assertEqual(self.preferred[-1], 'team', 'other side requests go where Shunt sends them')
+        self.call('/cockpit/test-session', {'action': 'pin', 'account': 'team'})
+        status, _ = self.call('/v1/messages', {'model': 'claude-opus-5-5', 'stream': True, 'messages': [{'role': 'user', 'content': 'x'}]})
+        self.assertEqual((status, self.preferred[-1]), (200, 'team'), 'a turn of the conversation stays on the account')
+    def test_a_check_every_account_refuses_reaches_claude_code_as_anthropic_answered_it(self):
+        self.default_account = 'team'
+        self.statuses, self.bodies = [400, 400], [self.RETIRED, self.RETIRED]
+        self.assertEqual(self.check_request(), (400, self.RETIRED))
+        self.assertEqual(self.preferred, ['team', 'gmail'], 'each account is asked once')
+        self.statuses, self.bodies = [400], [self.RETIRED]
+        self.assertEqual(self.check_request(), (400, self.RETIRED))
+        self.assertEqual(len(self.preferred), 3, 'with no account left it is sent once, as Shunt chooses')
+    def test_an_agents_check_leaves_an_account_that_refuses_it(self):
+        agent = {**self.CHECK, 'x-claude-code-agent-id': 'fixture-agent'}
+        self.default_account = 'team'
+        self.subagent()
+        self.statuses, self.bodies = [400, 200], [self.RETIRED, b'{}']
+        self.assertEqual(self.check_request(agent), (200, b'{}'))
+        self.assertEqual(self.preferred, ['team', 'team', 'gmail'])
+        self.bodies = [b'{}']
+        self.check_request(agent)
+        self.assertEqual(self.preferred[-1], 'gmail')
+        self.subagent()
+        self.assertEqual(self.preferred[-1], 'team', 'the agent itself keeps its account and its cache')
+    def test_an_account_refusing_the_check_is_asked_again_after_six_hours(self):
+        self.default_account = 'team'
+        self.statuses, self.bodies = [400, 200], [self.RETIRED, b'{}']
+        self.check_request()
+        with patch('bridge.time.time', return_value=time.time() + 6 * 3600 + 1):
+            self.bodies = [b'{}']
+            self.check_request()
+        self.assertEqual(self.preferred, ['team', 'gmail', 'team'])
     def test_a_block_survives_a_restart_ends_after_six_hours_and_never_lifts_a_pause_by_hand(self):
         self.honor_pauses, self.default_account = True, 'team'
         self.statuses, self.bodies = [403], [self.BLOCKED]
