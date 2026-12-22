@@ -750,12 +750,11 @@ def main():
     # Scratchpads, task output and edit diffs go to disk when /tmp is a tmpfs: in RAM they took 11 GB of 32 on 22.10.2026.
     folder = scratch.agent_tmpdir(env)
     if folder: env['CLAUDE_CODE_TMPDIR'] = str(folder)
-    # Native inherits model choices from this environment when handing off or respawning.
-    env.setdefault('ANTHROPIC_DEFAULT_OPUS_MODEL', 'claude-opus-5-5')
     # Native keeps signed prefixes stable only when discovery survives resume.
     env.setdefault('ENABLE_TOOL_SEARCH', 'force')
     env.setdefault('CLAUDE_CODE_INLINE_TOOLS', '1')
     env.setdefault('CLAUDE_CODE_FORCE_MID_CONVERSATION_SYSTEM', '1')
+    # Native inherits an explicit --model from this environment when handing off or respawning; without one it keeps its own default.
     for i, arg in enumerate(options):
         if arg == '--model' and i + 1 < len(options): model = options[i + 1]
         elif arg.startswith('--model='): model = arg.removeprefix('--model=')
