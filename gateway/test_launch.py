@@ -56,13 +56,13 @@ class LauncherTests(unittest.TestCase):
 
     def test_update_in_a_prompt_is_not_an_updater_command(self):
         for arguments in [['-p','update'],['--','update'],['--model','claude-opus-5-5','--effort','high','-p','update']]:
-            with tempfile.TemporaryDirectory() as folder,patch.object(launch,'RUNTIME',Path(folder)), \
+            with tempfile.TemporaryDirectory() as folder,patch.object(launch,'RUNTIME',Path(folder)),patch.dict(launch.os.environ,{k:v for k,v in launch.os.environ.items() if k!='ANTHROPIC_DEFAULT_OPUS_MODEL'},clear=True), \
                  patch.object(launch.sys,'argv',['claude-pool','exec',*arguments]),patch.object(launch,'token',return_value='fixture'), \
                  patch.object(launch,'ensure_pool') as pool,patch('update.cli') as updater,patch.object(launch.subprocess,'call',return_value=0) as native:
                 with self.assertRaises(SystemExit):launch.main()
                 pool.assert_called_once();updater.assert_not_called()
                 self.assertEqual(native.call_args.args[0][-len(arguments):],arguments)
-                self.assertEqual(native.call_args.kwargs['env']['ANTHROPIC_DEFAULT_OPUS_MODEL'],'claude-opus-5-5')
+                self.assertEqual(native.call_args.kwargs['env'].get('ANTHROPIC_DEFAULT_OPUS_MODEL'),'claude-opus-5-5' if '--model' in arguments else None)
 
     def test_native_help_and_version_work_without_starting_the_pool(self):
         for flag in ['--help', '-h', '--version']:
@@ -88,10 +88,10 @@ class LauncherTests(unittest.TestCase):
             plugin=launch.background_plugin(None)
             self.assertEqual((plugin/'hooks/limits.ts').read_bytes(), (launch.HERE/'background-bootstrap/hooks/limits.ts').read_bytes())
 
-    def test_session_opus_default_survives_dispatch_without_changing_global_settings(self):
-        cases=[([],{},'claude-opus-5-5',None),(['--model','claude-opus-5-5'],{'ANTHROPIC_DEFAULT_OPUS_MODEL':'claude-opus-4-8'},'claude-opus-5-5','claude-opus-5-5'),
+    def test_only_an_explicit_opus_model_reaches_dispatch_without_changing_global_settings(self):
+        cases=[([],{},None,None),([],{'ANTHROPIC_DEFAULT_OPUS_MODEL':'custom-opus'},'custom-opus',None),(['--model','claude-opus-5-5'],{'ANTHROPIC_DEFAULT_OPUS_MODEL':'claude-opus-4-8'},'claude-opus-5-5','claude-opus-5-5'),
                (['--model=claude-opus-4-8'],{},'claude-opus-4-8','claude-opus-4-8'),(['--model','sonnet'],{'ANTHROPIC_DEFAULT_OPUS_MODEL':'custom-opus'},'custom-opus','sonnet'),
-               (['--model','claude-opus-4-8','--model=claude-opus-5-5'],{},'claude-opus-5-5','claude-opus-5-5'),(['--','--model','claude-opus-4-8'],{},'claude-opus-5-5',None)]
+               (['--model','claude-opus-4-8','--model=claude-opus-5-5'],{},'claude-opus-5-5','claude-opus-5-5'),(['--','--model','claude-opus-4-8'],{},None,None)]
         for alias in [None,*launch.ACCOUNT_SHORTCUTS]:
             for background in [False,True]:
                 for options,env,expected,chosen in cases:
@@ -99,7 +99,7 @@ class LauncherTests(unittest.TestCase):
                          patch.object(launch,'token',return_value='fixture'),patch.object(launch,'ensure_pool'),patch.object(launch,'request',return_value=json.dumps({'mode':'pinned','pin':launch.ACCOUNT_SHORTCUTS.get(alias)}).encode()), \
                          patch.object(launch.subprocess,'call',return_value=0) as native,patch.object(launch.sys,'argv',['claude',*([alias] if alias else []),*(['--bg'] if background else []),*options]):
                         with self.assertRaises(SystemExit):launch.main()
-                        self.assertEqual(native.call_args.kwargs['env']['ANTHROPIC_DEFAULT_OPUS_MODEL'],expected)
+                        self.assertEqual(native.call_args.kwargs['env'].get('ANTHROPIC_DEFAULT_OPUS_MODEL'),expected)
                         self.assertEqual(native.call_args.kwargs['env'].get('ANTHROPIC_MODEL'),chosen)
                         self.assertEqual(dict(launch.os.environ),env)
 
