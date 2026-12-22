@@ -16,9 +16,15 @@ STUBBED_TOOLS = ['herdr', 'claude', 'claude-native', 'claude-pool', 'launchctl',
 ALLOWED_TOOLS = ['node']  # the only tools taken from the caller's PATH (the Cockpit host-command test needs Node)
 # A test that reaches os.exec* replaced the unittest process: the suite ended there without a summary and with the
 # stub's exit code, so on 30.10.2026 two thirds of the gateway tests silently stopped running. Make that a failing test.
+# A forked child (pty.fork) still execs normally.
 RUNNER = """import os, unittest
-def refuse(*args, **kwargs): raise AssertionError('test tried to replace the test process with ' + str(args[0]))
-for name in ('execv', 'execve', 'execvp', 'execvpe', 'execl', 'execle', 'execlp', 'execlpe'): setattr(os, name, refuse)
+RUNNER = os.getpid()
+def guard(real):
+    def call(*args, **kwargs):
+        if os.getpid() == RUNNER: raise AssertionError('test tried to replace the test process with ' + str(args[0]))
+        return real(*args, **kwargs)
+    return call
+for name in ('execv', 'execve', 'execvp', 'execvpe', 'execl', 'execle', 'execlp', 'execlpe'): setattr(os, name, guard(getattr(os, name)))
 unittest.main(module=None)
 """
 
