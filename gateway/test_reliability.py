@@ -441,7 +441,7 @@ class ServiceTests(unittest.TestCase):
     def test_launcher_no_longer_spawns_a_per_window_watcher(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(launch,'RUNTIME',Path(folder)), patch.object(launch,'token',return_value='fixture'), \
              patch.object(launch,'ensure_pool'), patch.object(launch.sys,'argv',['claude','--continue']), \
-             patch.object(launch.threading,'Thread') as thread, patch.object(launch.subprocess,'call',return_value=0):
+             patch.object(launch.threading,'Thread') as thread, patch.object(launch,'run_native',side_effect=SystemExit(0)):
             with self.assertRaises(SystemExit): launch.main()
             thread.assert_not_called()
 

@@ -14,6 +14,13 @@ ROOT = Path(__file__).resolve().parents[1]
 STUBBED_TOOLS = ['herdr', 'claude', 'claude-native', 'claude-pool', 'launchctl', 'systemctl', 'loginctl',
                  'gh', 'avd', 'preview', 'tailscale', 'cua']
 ALLOWED_TOOLS = ['node']  # the only tools taken from the caller's PATH (the Cockpit host-command test needs Node)
+# A test that reaches os.exec* replaced the unittest process: the suite ended there without a summary and with the
+# stub's exit code, so on 30.10.2026 two thirds of the gateway tests silently stopped running. Make that a failing test.
+RUNNER = """import os, unittest
+def refuse(*args, **kwargs): raise AssertionError('test tried to replace the test process with ' + str(args[0]))
+for name in ('execv', 'execve', 'execvp', 'execvpe', 'execl', 'execle', 'execlp', 'execlpe'): setattr(os, name, refuse)
+unittest.main(module=None)
+"""
 
 
 def fake_bin(home):
@@ -52,7 +59,7 @@ def main():
                    PATH=f'{fake_bin(home)}:{allowed_bin(home, os.environ.get("PATH", ""))}:/usr/bin:/bin')
         ran = False
         for suite in ['gateway', 'tests']:
-            code = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', suite, '-p', 'test_*.py', *patterns],
+            code = subprocess.run([sys.executable, '-c', RUNNER, 'discover', '-s', suite, '-p', 'test_*.py', *patterns],
                                   cwd=ROOT, env=env).returncode
             # unittest exits 5 when a -k pattern selects nothing in this suite; that is fine for one suite.
             if code == 5 and patterns: continue
