@@ -11,6 +11,15 @@ from unittest.mock import patch
 
 import launch
 
+def setUpModule():
+    # main() ends in os.execve since 30.10.2026; unpatched, the first launch replaced this test process and the rest of the
+    # suite never ran. Relay through subprocess.call instead, which each test already mocks to read Native's argv and env.
+    def relay(claude_args, env): raise SystemExit(launch.subprocess.call([launch.NATIVE_CLAUDE, *claude_args], env=env))
+    runner = patch.object(launch, 'run_native', side_effect=relay)
+    runner.start()
+    unittest.addModuleCleanup(runner.stop)
+
+
 def routing_args(argv):
     assert argv[1] == '--plugin-dir'
     assert json.loads((Path(argv[2]) / '.claude-plugin/plugin.json').read_text())['name'] == 'cockpit'

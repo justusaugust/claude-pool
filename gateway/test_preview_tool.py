@@ -39,6 +39,11 @@ TS_NAME = "example-vps.tail0000.ts.net"
 # Argument handling
 # ---------------------------------------------------------------------------
 
+# preview runs on the VPS: systemd hands it a listening socket (socket activation). macOS has no
+# such handover and getsockopt(SO_ACCEPTCONN) fails there (ENOPROTOOPT), so these run on Linux only.
+LINUX_ONLY = unittest.skipUnless(sys.platform.startswith('linux'), 'systemd socket activation exists only on Linux')
+
+
 class ArgumentTests(unittest.TestCase):
     def parse_quiet(self, argv):
         with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
@@ -844,6 +849,7 @@ class InheritedSocketTests(unittest.TestCase):
                         {"LISTEN_PID": "x", "LISTEN_FDS": "1"}, {"LISTEN_FDS": "1"}):
             self.assertIsNone(pv.inherited_socket(dict(environ)), environ)
 
+    @LINUX_ONLY
     def test_takes_the_socket_when_it_is_for_this_process(self):
         with listener() as s:
             fd = os.dup(s.fileno())
@@ -910,6 +916,7 @@ class OnDemandProxyTests(unittest.TestCase):
         self.procs.append(p)
         return p
 
+    @LINUX_ONLY
     def test_serves_the_socket_from_systemd_says_ready_and_stops_when_idle(self):
         p = self.serve("--idle", "1")
         self.assertEqual(self.notify.recv(100), b"READY=1")
@@ -931,6 +938,7 @@ class OnDemandProxyTests(unittest.TestCase):
             late.close()
         self.assertEqual(again.wait(15), 0)
 
+    @LINUX_ONLY
     def test_an_open_websocket_keeps_it_running(self):
         p = self.serve("--idle", "1")
         self.assertEqual(self.notify.recv(100), b"READY=1")
@@ -946,6 +954,7 @@ class OnDemandProxyTests(unittest.TestCase):
         self.assertEqual(p.wait(15), 0)
         self.assertGreaterEqual(time.monotonic() - started, 0.9)
 
+    @LINUX_ONLY
     def test_parallel_requests_all_arrive_in_full(self):
         """A page loads its files in parallel (33 stylesheets at once). Every answer arrives in full,
         none is dropped (some used to come back as 502 behind Tailscale Serve, and the journal said
@@ -988,6 +997,7 @@ class OnDemandProxyTests(unittest.TestCase):
             other.close()
 
 
+@LINUX_ONLY
 class OnDemandFileServerTests(unittest.TestCase):
     """cmd_serve_file in this process with a socket handed over like systemd does (main thread: it sets signal handlers)."""
 
